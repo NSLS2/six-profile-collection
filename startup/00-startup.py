@@ -137,7 +137,7 @@ def whichproposal():
         f"To activate a different proposal, use 'sync_experiment(proposal_number_here)'"
     )
 
-
+ip = get_ipython()
 EpicsSignalBase.set_defaults(timeout=10, connection_timeout=10)
 nslsii.configure_base(
     get_ipython().user_ns,
@@ -148,6 +148,7 @@ nslsii.configure_base(
     redis_port=6380,
     redis_ssl=True,
     redis_db=endstation_to_redis_db[endstation],
+    configure_logging=False, # disable legacy logging
 )
 RE.subscribe(tw)
 
@@ -217,6 +218,7 @@ run_times = _run_tracker.run_times  # run_times(uid) -> (start_time, stop_time)
 
 # this has been uncommented based on TS
 nslsii.configure_kafka_publisher(RE, beamline_name="six")
+nslsii.configure_bluesky_json_logging(ipython=ip, RE=RE)
 
 bluesky.callbacks.mpl_plotting.initialize_qt_teleporter()
 
