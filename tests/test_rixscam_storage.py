@@ -29,7 +29,7 @@ def scratch(storage, tmp_path, monkeypatch):
     mount = dict(mount_id='123', mountpoint=str(tmp_path), root='/',
                  source='test:/scratch', options=[], fstype='nfs4')
     monkeypatch.setattr(storage, '_mount_info', lambda fd: mount)
-    return SimpleNamespace(command='probe', scratch_dir=str(tmp_path), expect_source='test:/scratch',
+    return SimpleNamespace(command='probe', data_dir=str(tmp_path), expect_source='test:/scratch',
                            timeout=5, interval=1, duration=3, heartbeat=0.05)
 
 

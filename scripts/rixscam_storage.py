@@ -1,8 +1,8 @@
 """Independent Linux-side RIXSCAM storage diagnostics (no IOC or RunEngine access).
 
 Run ``python -m scripts.rixscam_storage probe --help`` or use ``verify --help``
-in the locked profile. Use a NEW local log for each invocation. Probe only in a dedicated,
-operator-controlled scratch directory on the acquisition export. A killed or
+in the locked profile. Use a NEW local log for each invocation. Probe in the
+commissioning proposal's detector data directory on the acquisition export. A killed or
 uninterruptible worker may leave its *logged* unique pathname behind. Inspect
 it after recovery; this tool never scans or sweeps the directory. Do not launch
 another observer while an old worker is stuck. Linux readback may be cached;
@@ -95,8 +95,8 @@ def _delta(previous, sample):
 
 
 def _probe(args, emit, name):
-    with _phase(emit, 'open_scratch'):
-        directory = os.open(args.scratch_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    with _phase(emit, 'open_data_dir'):
+        directory = os.open(args.data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         with _phase(emit, 'identify_mount'):
             mount = _mount_info(directory)
@@ -154,7 +154,7 @@ def _probe(args, emit, name):
                         raise RuntimeError('refusing to unlink a replaced probe file')
                     os.unlink(name, dir_fd=directory)
     finally:
-        with _phase(emit, 'close_scratch'):
+        with _phase(emit, 'close_data_dir'):
             os.close(directory)
 
 
@@ -273,7 +273,7 @@ class _Worker:
 
 def _monitor(args, journal, stopping):
     probe = args.command == 'probe'
-    target = args.scratch_dir if probe else args.file
+    target = args.data_dir if probe else args.file
     began = next_start = next_heartbeat = time.monotonic()
     end = began + args.duration if probe and args.duration is not None else math.inf
     worker = previous = None
@@ -367,14 +367,14 @@ def _absolute(text):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
-    probe = sub.add_parser('probe', help='periodically test an existing dedicated NFS scratch directory')
+    probe = sub.add_parser('probe', help='periodically test the commissioning detector data directory')
     verify = sub.add_parser('verify', help='read a single CLOSED RIXSCAM HDF5 asset; never scans a directory')
     for p in (probe, verify):
         p.add_argument('--session', required=True, help='shared overnight session label')
         p.add_argument('--log', required=True, type=_absolute, help='new JSONL path on a verified local disk')
         p.add_argument('--timeout', type=_seconds, default=20, help='total worker deadline in seconds (default 20)')
         p.add_argument('--heartbeat', type=_seconds, default=5, help='local heartbeat interval in seconds (default 5)')
-    probe.add_argument('--scratch-dir', required=True, type=_absolute, help='existing dedicated directory on the NFS export')
+    probe.add_argument('--data-dir', required=True, type=_absolute, help='existing detector data directory on the NFS export')
     probe.add_argument('--expect-source', help='refuse writes unless kernel mount source exactly matches (server:/export)')
     probe.add_argument('--interval', type=_seconds, default=60, help='seconds between completed probe and next probe (default 60)')
     probe.add_argument('--duration', type=_seconds, help='total observing time in seconds (default: until interrupted)')
