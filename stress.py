@@ -2,7 +2,10 @@
 
 import json
 import tempfile
-import time
+import bluesky.plan_stubs as bps
+import bluesky.preprocessors as bpp
+from bluesky.plans import count
+from scripts.rixscam_log import Journal
 from pathlib import Path
 
 from plans.rixscam_stress import rixscam_stress
@@ -22,7 +25,59 @@ def _session(paths):
     return labels[0]
 
 
-def _guided(engine, det):
+def _macro_test(engine, det, local, session, flush, catalog):
+    """Match the detector portion of rixs_one_energy_1, without beamline moves."""
+    if any(s.tripped for s in engine.suspenders) or det.cam.acquire.get() or det.hdf5.capture.get():
+        raise RuntimeError('Not starting: check suspenders and obtain idle camera/writer')
+    original = det.cam.acquire_time.get()
+    completed = []
+    with Journal(local / 'macro.jsonl', session) as record:
+        def scans():
+            yield from bps.mv(det.cam.acquire_time, 2)
+            for cycle in range(1, 31):
+                primary = set()
+                events = 0
+                frames = 60 * int((yield from bps.rd(det.cam.num_images)))
+
+                def observe(name, doc):
+                    nonlocal events
+                    if name == 'start':
+                        record('run_start', cycle=cycle, uid=doc['uid'], scan_id=doc['scan_id'], expected_frames=frames)
+                    elif name == 'descriptor' and doc['name'] == 'primary':
+                        primary.add(doc['uid'])
+                    elif name in ('event', 'event_page') and doc['descriptor'] in primary:
+                        events += 1 if name == 'event' else len(doc['seq_num'])
+                    elif name == 'resource':
+                        path = str(Path(doc['root']) / doc['resource_path'])
+                        record('resource', cycle=cycle, path=path, expected_frames=frames)
+                    elif name == 'stop':
+                        record('run_stop', cycle=cycle, uid=doc['run_start'], status=doc['exit_status'],
+                               reason=doc['reason'], primary_events=events)
+
+                uid = yield from bpp.subs_wrapper(count([det], num=60, md={'stress_session': session,
+                                                                          'stress_cycle': cycle}), observe)
+                print(f'Cycle {cycle}/30: {uid}, {events}/60 primary events')
+                if events != 60:
+                    raise RuntimeError(f'{uid}: expected 60 primary events, emitted {events}')
+                completed.append(uid)
+
+        engine(bpp.finalize_wrapper(scans(), bps.mv(det.cam.acquire_time, original)))
+        flush()
+        for uid in completed:
+            run = catalog[uid]
+            primary = set()
+            n = 0
+            for name, doc in run.documents(fill=False):
+                if name == 'descriptor' and doc['name'] == 'primary':
+                    primary.add(doc['uid'])
+                elif name in ('event', 'event_page') and doc['descriptor'] in primary:
+                    n += 1 if name == 'event' else len(doc['seq_num'])
+            record('catalog_check', uid=uid, primary_events=n)
+            if n != 60:
+                raise RuntimeError(f'{uid}: emitted 60 events, catalog shows {n}')
+
+
+def _guided(engine, det, flush=None, catalog=None):
     directory = Path(input('Directory containing your running observers’ ca.jsonl and storage.jsonl: ').strip())
     observers = [directory / name for name in ('ca.jsonl', 'storage.jsonl')]
     session = _session(observers)
@@ -59,10 +114,22 @@ def _guided(engine, det):
     if blocks != [('camera', per_trigger), ('files', per_trigger)]:
         raise RuntimeError(f'Incomplete pilot: {blocks}')
     print('Verify the listed pilot file from your storage account before continuing.')
-    cap = input(f'Pilot file verified and camera idle? Enter additional frame cap to START overnight '
-                f'(files only, {points} triggers/run, up to 8 hours); Enter alone finishes: ').strip()
-    if cap:
-        acquire('overnight', modes=('files',), max_frames=int(cap), points_per_run=points, hours=8, delay=0)
+    while True:
+        choice = input(f'After file verification: 1 = macro-style (START 30 scans × 60 triggers, 2 s exposure, '
+                       f'{1800 * per_trigger} frames; restore exposure afterward); '
+                       '2 = sustained overnight; Enter = finish: ').strip()
+        if not choice:
+            return
+        if choice == '1':
+            _macro_test(engine, det, local, session, flush, catalog)
+            return
+        if choice == '2':
+            cap = input(f'Enter additional frame cap to START overnight ({points} triggers/run, up to 8 hours); '
+                        'Enter cancels: ').strip()
+            if cap:
+                acquire('overnight', modes=('files',), max_frames=int(cap), points_per_run=points, hours=8, delay=0)
+            return
+        print('Choose 1, 2, or Enter.')
 
 
 if __name__ == '__main__':
@@ -70,4 +137,4 @@ if __name__ == '__main__':
     shell = get_ipython()
     if shell is None or not {'RE', 'rixscam'} <= shell.user_ns.keys():
         raise SystemExit('Use %run stress.py in initialized SIX IPython, from the checkout root.')
-    _guided(shell.user_ns['RE'], shell.user_ns['rixscam'])
+    _guided(shell.user_ns['RE'], shell.user_ns['rixscam'], shell.user_ns['flush_tiled'], shell.user_ns['db'])
